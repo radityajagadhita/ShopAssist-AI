@@ -1,4 +1,5 @@
 
+import os
 import streamlit as st
 from pathlib import Path
 from inventory import Inventory
@@ -6,6 +7,22 @@ from ollama_client import chat_with_ollama
 
 ROOT = Path(__file__).parent
 DATA_DIR = ROOT / "data"
+
+
+def load_env(path):
+    """Baca file .env sederhana (KEY=VALUE) ke os.environ."""
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+load_env(ROOT / ".env")
+DEFAULT_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:1.5b")
 
 st.set_page_config(
     page_title="ShopAssist AI",
@@ -21,7 +38,8 @@ st.caption("Asisten toko elektronik — Base Model / Before Fine-Tuning")
 def load_inventory():
     return Inventory(
         products_path=DATA_DIR / "products_stock.csv",
-        transactions_path=DATA_DIR / "stock_transactions.csv"
+        transactions_path=DATA_DIR / "stock_transactions.csv",
+        review_path=DATA_DIR / "rating_penjualan.csv",
     )
 
 
@@ -74,13 +92,13 @@ def deterministic_answer(question):
         for i, (_, row) in enumerate(top.iterrows(), 1):
             lines.append(
                 f"{i}. **{row['Nama_Produk']}** "
-                f"(SKU: {row['Product_ID']}) — "
-                f"{int(row['Total_Terjual_Sintetis']):,} unit"
+                f"(SKU: {row['Product_ID_Clean']}) — "
+                f"{int(row['Total_Terjual_Asli']):,} unit"
             )
 
         lines.append(
-            "\n*Peringkat dihitung berdasarkan total unit "
-            "transaksi SALE sintetis.*"
+            "\n*Peringkat dihitung berdasarkan kolom "
+            "Total_Terjual_Asli di products_stock.csv.*"
         )
 
         return "\n".join(lines)
@@ -123,7 +141,7 @@ with st.sidebar:
 
     model_name = st.text_input(
         "Model Ollama",
-        value="qwen2.5:1.5b"
+        value=DEFAULT_MODEL
     )
 
     st.caption(
@@ -136,6 +154,7 @@ with st.sidebar:
 
     st.write(f"Produk: **{len(inventory.products):,}**")
     st.write(f"Transaksi: **{len(inventory.transactions):,}**")
+    st.write(f"Ulasan: **{len(inventory.review):,}**")
 
     st.caption(
         "Data stok dan transaksi bersifat sintetis."
