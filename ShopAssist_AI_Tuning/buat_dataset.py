@@ -1,10 +1,12 @@
 """Dataset fine-tuning v2: model dilatih MEMBACA KONTEKS, bukan menghafal angka.
 
-Jalankan: python buat_dataset_v2.py
-Hasil   : dataset_v2_train.json dan dataset_v2_eval.json (format conversations from/value)
+Jalankan: python buat_dataset.py
+Hasil   : dataset_v2_train.json, dataset_v2_val.json (memilih model terbaik saat training),
+          dan dataset_v2_eval.json (hanya untuk nilai akhir) (format conversations from/value)
 """
 import json
 import random
+import re
 import sys
 from pathlib import Path
 
@@ -12,18 +14,25 @@ SINI = Path(__file__).resolve().parent
 APP = SINI.parent / "ShopAssist_AI_PreTuning"
 sys.path.insert(0, str(APP))  # konteks.py yang sama dengan yang dipakai aplikasi
 
-from konteks import SYSTEM_PROMPT, TOLAK, Toko, des, isi_user, muat, ribu, rp, tulis_daftar
+from konteks import ALIAS_POLOS, SYSTEM_PROMPT, TOLAK, Toko, des, isi_user, muat, muat_transaksi, ribu, rp, tulis_banding, tulis_daftar
+from penilaian import angka_wajib
 
 rng = random.Random(42)
 produk = muat(APP / "data")
 
-# Pertanyaan tentang produk dan kategori ini hanya ada di eval.
-KAT_EVAL = {"Books", "Kitchen", "Camera"}
+# Produk dan kategori yang ditanyakan di eval dan val tidak pernah ditanyakan di train.
+KAT = {"eval": {"Books", "Kitchen", "Camera"}, "val": {"Gaming", "Sport"}}
 sku_acak = produk["SKU"].tolist()
 rng.shuffle(sku_acak)
-SKU_EVAL = set(sku_acak[:130])
+SKU = {"eval": set(sku_acak[:130]), "val": set(sku_acak[130:230])}
 
-penuh = Toko(produk)
+
+
+def bagian_dari(nilai, peta):
+    return next((b for b, isi in peta.items() if nilai in isi), "train")
+
+
+penuh = Toko(produk, muat_transaksi(APP / "data"))
 # Potongan katalog: angka ringkasan berbeda-beda sehingga tidak bisa dihafal.
 potongan = [Toko(produk.sample(frac=rng.uniform(0.3, 0.9), random_state=i).sort_index()) for i in range(40)]
 
@@ -122,16 +131,29 @@ JAWAB_TOLAK = [TOLAK, "Maaf, itu di luar layanan saya. Saya bisa membantu soal p
                "Mohon maaf, saya hanya melayani pertanyaan tentang GadgetHub Store. Silakan tanyakan produk, harga, stok, atau ulasan."]
 JAWAB_KOSONG = ["Maaf, {n} tidak ditemukan di katalog kami. Ada produk lain yang ingin dicek?", "Maaf, data {n} tidak tersedia di katalog GadgetHub Store."]
 
-hasil = {"train": [], "eval": []}
+LUAR = {b: [x.strip() for baris in t.split("\n") for x in baris.split("|")] for b, t in LUAR.items()}
+LUAR["val"], LUAR["train"] = LUAR["train"][::8], [x for i, x in enumerate(LUAR["train"]) if i % 8]
+TIDAK_ADA["val"], TIDAK_ADA["train"] = TIDAK_ADA["train"][-3:], TIDAK_ADA["train"][:-3]
+
+hasil = {"train": [], "val": [], "eval": []}
 sudah = set()
 
 
-def simpan(bagian, jenis, tanya, teks, jawab):
+NAMA = sorted(set(produk["nama"]), key=len, reverse=True)
+
+
+def simpan(bagian, jenis, tanya, teks, jawab, wajib=None):
     kunci = (tanya.lower(), teks)
     if kunci in sudah:
         return False
     sudah.add(kunci)
-    hasil[bagian].append((jenis, [{"from": "system", "value": SYSTEM_PROMPT},
+    if wajib is None:  # angka yang harus muncul di jawaban; angka di dalam nama produk tidak dihitung
+        bersih = jawab
+        for n in NAMA:
+            if n in bersih:
+                bersih = bersih.replace(n, " ")
+        wajib = angka_wajib(bersih, tanya)
+    hasil[bagian].append((jenis, wajib, [{"from": "system", "value": SYSTEM_PROMPT},
                                   {"from": "human", "value": isi_user(teks, tanya)},
                                   {"from": "gpt", "value": jawab}]))
     return True
@@ -151,12 +173,19 @@ def tambah(bagian, jenis, jumlah, fn):
 def pilih_produk(bagian):
     while True:
         r = produk.iloc[rng.randrange(len(produk))]
-        if (r["SKU"] in SKU_EVAL) == (bagian == "eval"):
+        if bagian_dari(r["SKU"], SKU) == bagian:
             return r
 
 
 def toko_acak(bagian):
-    return penuh if rng.random() < 0.25 else rng.choice(potongan[:32] if bagian == "train" else potongan[32:])
+    """Angka toko yang sebenarnya hanya muncul di eval, jadi tidak mungkin dijawab dari hafalan."""
+    if bagian == "eval" and rng.random() < 0.5:
+        return penuh
+    return rng.choice({"train": potongan[:30], "val": potongan[30:35], "eval": potongan[35:]}[bagian])
+
+
+def pilih_kategori(t, bagian):
+    return rng.choice(sorted(k for k in t.kategori.values() if bagian_dari(k, KAT) == bagian))
 
 
 def q_produk(bagian):
@@ -194,9 +223,13 @@ def q_rujuk(bagian):
 
 def q_kategori(bagian):
     t = toko_acak(bagian)
-    kat = rng.choice(sorted(k for k in t.kategori.values() if (k in KAT_EVAL) == (bagian == "eval")))
+    kat = pilih_kategori(t, bagian)
     tq, ta = rng.choice(list({**T_RINGKAS, **T_KAT_EKSTRA}.values()))
-    q = gaya(rng.choice(tq).format(k=rng.choice(["pada", "di"]) + f" kategori {kat}"))
+    lokal = [a for a, k in ALIAS_POLOS.items() if k == kat]
+    if lokal and rng.random() < 0.4:  # "stok elektronik", tanpa kata "kategori"
+        q = gaya(rng.choice(tq).format(k=rng.choice(lokal)))
+    else:
+        q = gaya(rng.choice(tq).format(k=rng.choice(["pada", "di"]) + f" kategori {kat}"))
     k = t.konteks(q)
     return (q, k["teks"], rng.choice(ta(k["data"], f"di kategori {kat}"))) if k["jenis"] == "kategori" else None
 
@@ -218,8 +251,8 @@ T_DAFTAR = {
     "murah": ["Sebutkan {n} produk termurah{k}", "{n} barang paling murah{k}"],
     "mahal": ["Sebutkan {n} produk termahal{k}", "Tampilkan {n} barang paling mahal{k}"],
 }
-BENDA = {"train": ["mouse", "masker", "tas", "sepatu", "kabel", "buku", "lampu", "botol", "jam", "keyboard", "sarung", "kaos", "sabun", "celana", "kopi"],
-         "eval": ["charger", "tripod", "hijab", "helm", "susu"]}
+BENDA = {"train": ["mouse", "masker", "tas", "sepatu", "kabel", "lampu", "botol", "keyboard", "sarung", "kaos", "celana", "kopi"],
+         "val": ["jam", "sabun", "headset"], "eval": ["charger", "tripod", "hijab", "helm", "susu", "laptop", "hp"]}
 
 
 def q_daftar(bagian):
@@ -240,7 +273,7 @@ def q_daftar(bagian):
     tulis_n = ANGKA_KATA[n] if n in ANGKA_KATA and rng.random() < 0.2 else str(n)
     lingkup = rng.random()
     if lingkup < 0.35:
-        kat = rng.choice(sorted(k for k in t.kategori.values() if (k in KAT_EVAL) == (bagian == "eval")))
+        kat = pilih_kategori(t, bagian)
         q = rng.choice(T_DAFTAR[m]).format(n=tulis_n, k=f" di kategori {kat}")
     elif m == "rekomendasi" and lingkup < 0.6:
         q = rng.choice(["Rekomendasi {n} {b}", "Kasih {n} rekomendasi {b}", "Minta {n} rekomendasi {b} dong"]).format(n=tulis_n, b=rng.choice(BENDA[bagian]))
@@ -255,8 +288,93 @@ def q_daftar(bagian):
     return q, k["teks"], tulis_daftar(k)
 
 
+def tulis_harga(x):
+    """1500000 -> '1,5 juta' | 'Rp1.500.000' | '1.5jt'"""
+    if x >= 1e6:
+        a = f"{x / 1e6:g}"
+        return rng.choice([a.replace(".", ",") + " juta", a.replace(".", ",") + "jt", rp(x)])
+    return rng.choice([f"{x // 1000} ribu", f"{x // 1000}rb", rp(x)])
+
+
+BATAS = [20_000, 30_000, 50_000, 75_000, 100_000, 150_000, 200_000, 300_000, 500_000, 750_000, 1_000_000, 1_500_000, 2_000_000, 3_000_000, 5_000_000]
+
+
+def q_rentang(bagian):
+    t = toko_acak(bagian)
+    if rng.random() < 0.4:
+        apa = f"produk kategori {pilih_kategori(t, bagian)}"
+    else:
+        apa = rng.choice(BENDA[bagian])
+    a, b = sorted(rng.sample(BATAS, 2))
+    syarat = rng.choice([f"di bawah {tulis_harga(a)}", f"maksimal {tulis_harga(a)}", f"di atas {tulis_harga(a)}",
+                         f"antara {tulis_harga(a)} dan {tulis_harga(b)}", f"dengan budget {tulis_harga(b)}"])
+    n = rng.choice(["", "", "", "3 ", "5 "])
+    q = gaya(rng.choice(["Ada {a} {s}?", "{a} {s} apa saja?", "Cari {a} harga {s}", "Rekomendasi {a} {s}", "{a} termurah {s}"] if not n else
+                        ["Sebutkan {n}produk {a} {s}", "Rekomendasi {n}produk {a} {s}"]).format(n=n, a=apa, s=syarat))
+    k = t.konteks(q)
+    if k["jenis"] == "tidak_ditemukan" and k["teks"].startswith("Tidak ada PRODUK"):
+        return (q, k["teks"], "Maaf, tidak ada produk yang sesuai dengan kisaran harga tersebut.") if rng.random() < 0.3 else None
+    return (q, k["teks"], tulis_daftar(k)) if k["jenis"] in ("harga", "rekomendasi", "murah") else None
+
+
+def q_item(bagian):
+    """'laptop termurah', 'mouse terlaris': satu produk terpilih dari jenis barang."""
+    t = toko_acak(bagian)
+    q = gaya(rng.choice(["{b} termurah apa?", "{b} paling murah yang mana?", "{b} termahal apa?", "{b} terlaris apa?", "Apa {b} dengan rating tertinggi?",
+                         "{b} paling laris apa?"]).format(b=rng.choice(BENDA[bagian])))
+    k = t.konteks(q)
+    return (q, k["teks"], tulis_daftar(k)) if k["jenis"] in ("murah", "mahal", "top", "rating_top") else None
+
+
+def nama_pendek(r):
+    return " ".join(r["nama"].split()[:5]).strip(" -/,(") if rng.random() < 0.6 else r["nama"]
+
+
+def q_banding(bagian):
+    a, b = pilih_produk(bagian), pilih_produk(bagian)
+    na, nb = nama_pendek(a), nama_pendek(b)
+    hilang = rng.random() < 0.2
+    if hilang:
+        nb = rng.choice(TIDAK_ADA[bagian])
+    q = gaya(rng.choice(["Bandingkan {a} dan {b}", "Lebih murah mana {a} atau {b}?", "{a} vs {b}", "Perbandingan {a} dengan {b}"]).format(a=na, b=nb))
+    k = penuh.konteks(q)
+    if k["jenis"] == "banding" and not hilang and {a["SKU"], b["SKU"]} <= set(k["data"]["SKU"]) and "TIDAK DITEMUKAN" not in k["teks"]:
+        return q, k["teks"], tulis_banding(k)
+    if k["jenis"] == "produk" and hilang and len(k["data"]) == 1 and "TIDAK DITEMUKAN" in k["teks"]:
+        r = next(k["data"].itertuples())
+        return q, k["teks"], f"Maaf, {nb} tidak ditemukan di katalog, jadi belum bisa dibandingkan. Yang tersedia: {r.nama}, harga {rp(r.harga)}, stok {ribu(r.stok)} unit, rating {des(r.rating)}."
+    return None
+
+
+def q_riwayat(bagian):
+    r = pilih_produk(bagian)
+    kapan = rng.random() < 0.4
+    q = gaya(rng.choice(["Kapan {n} terakhir terjual?", "Penjualan terakhir {n} kapan?"] if kapan else
+                        ["Riwayat transaksi {n}", "Tampilkan riwayat transaksi {n}", "Histori transaksi {n} dong"]).format(n=nama_pendek(r)))
+    k = penuh.konteks(q)
+    if k["jenis"] != "riwayat" or k["sku"] != r["SKU"]:
+        return None
+    if kapan:
+        x = next((x for x in k["data"].itertuples() if x.Jenis_Transaksi == "SALE"), None)
+        return x and (q, k["teks"], f"{r['nama']} terakhir terjual pada {x.Tanggal} sebanyak {ribu(x.Jumlah)} unit.")
+    return q, k["teks"], f"Riwayat transaksi terakhir {r['nama']}:\n" + "\n".join(
+        f"- {x.Tanggal}: {x.Jenis_Transaksi} {ribu(x.Jumlah)} unit" for x in k["data"].itertuples())
+
+
+def q_daftar_kategori(bagian):
+    semua = sorted(produk["kategori"].unique())
+    pilih = semua if bagian == "eval" and rng.random() < 0.3 else rng.sample(semua, rng.randint(5, len(semua) - 1))
+    q = gaya(rng.choice(["Kategori apa saja yang ada?", "Ada kategori apa saja?", "Sebutkan semua kategori produk", "Ada berapa kategori?", "Daftar kategori di toko"]))
+    k = Toko(produk[produk["kategori"].isin(pilih)]).konteks(q)
+    if k["jenis"] != "daftar_kategori":
+        return None
+    if "berapa" in q.lower() or "brp" in q.lower():
+        return q, k["teks"], f"Ada {len(k['data'])} kategori produk di toko.", [str(len(k["data"]))]
+    return q, k["teks"], f"Ada {len(k['data'])} kategori produk: {', '.join(k['data'])}.", k["data"]
+
+
 def q_luar(bagian):
-    q = gaya(rng.choice([x.strip() for b in LUAR[bagian].split("\n") for x in b.split("|")]))
+    q = gaya(rng.choice(LUAR[bagian]))
     # Sebagian konteks sengaja berisi data yang tidak nyambung, agar model tetap menolak.
     r = rng.random()
     teks = (penuh.konteks("", None)["teks"] if r < 0.5 else
@@ -294,15 +412,18 @@ def q_lain(bagian):
     return q, k["teks"], a
 
 
-RESEP = {"produk": (q_produk, 480, 50), "rujuk": (q_rujuk, 120, 15), "kategori": (q_kategori, 240, 30), "toko": (q_toko, 90, 12),
-         "daftar": (q_daftar, 300, 40), "luar_topik": (q_luar, 220, 30), "tidak_ditemukan": (q_kosong, 130, 15), "lain": (q_lain, 40, 6)}
+# jenis: (pembuat, jumlah train, val, eval)
+RESEP = {"produk": (q_produk, 480, 48, 50), "rujuk": (q_rujuk, 120, 12, 15), "kategori": (q_kategori, 240, 24, 30), "toko": (q_toko, 90, 9, 12),
+         "daftar": (q_daftar, 300, 30, 40), "rentang": (q_rentang, 180, 18, 24), "item": (q_item, 100, 10, 12), "banding": (q_banding, 120, 12, 15),
+         "riwayat": (q_riwayat, 100, 10, 12), "daftar_kategori": (q_daftar_kategori, 30, 3, 5),
+         "luar_topik": (q_luar, 220, 22, 30), "tidak_ditemukan": (q_kosong, 130, 13, 15), "lain": (q_lain, 40, 4, 6)}
 
 if __name__ == "__main__":
-    for jenis, (fn, ntr, nev) in RESEP.items():
-        tambah("eval", jenis, nev, fn)
-        tambah("train", jenis, ntr, fn)
+    for jenis, (fn, ntr, nval, nev) in RESEP.items():
+        for bagian, n in (("eval", nev), ("val", nval), ("train", ntr)):
+            tambah(bagian, jenis, n, fn)
     for bagian, isi in hasil.items():
         rng.shuffle(isi)
-        with open(SINI / f"dataset_v2_{bagian}.json", "w", encoding="utf-8") as f:
-            json.dump([{"jenis": j, "conversations": c} for j, c in isi], f, ensure_ascii=False, indent=1)
-        print(bagian, len(isi), {j: sum(x == j for x, _ in isi) for j in RESEP})
+        with open(SINI / f"dataset_v2_{bagian}.json", "w", encoding="utf-8", newline="\n") as f:
+            json.dump([{"jenis": j, "wajib": w, "conversations": c} for j, w, c in isi], f, ensure_ascii=False, indent=1)
+        print(bagian, len(isi), {j: sum(x[0] == j for x in isi) for j in RESEP})

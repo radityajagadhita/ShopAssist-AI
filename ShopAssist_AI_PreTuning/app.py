@@ -1,14 +1,26 @@
-"""ShopAssist AI v2 (model hasil fine-tuning). Jalankan: streamlit run app_v2.py"""
+"""ShopAssist AI v2 (model hasil fine-tuning). Jalankan: streamlit run app.py"""
 import os
 from pathlib import Path
 
 import requests
 import streamlit as st
 
-from konteks import Toko, jumlah_tepat, muat, ribu, siapkan, tulis_daftar
+from konteks import Toko, banding_tepat, jumlah_tepat, muat, muat_transaksi, ribu, siapkan, tulis_banding, tulis_daftar
 
 DATA_DIR = Path(__file__).parent / "data"
 OLLAMA_CHAT_URL = "http://localhost:11434/api/chat"
+
+
+def baca_env(path):
+    """Baca KEY=VALUE dari .env. Variabel yang sudah ada di sistem tidak ditimpa."""
+    if path.exists():
+        for baris in path.read_text(encoding="utf-8").splitlines():
+            if "=" in baris and not baris.lstrip().startswith("#"):
+                k, v = baris.split("=", 1)
+                os.environ.setdefault(k.strip(), v.strip().strip("\"'"))
+
+
+baca_env(Path(__file__).parent / ".env")
 
 st.set_page_config(page_title="ShopAssist AI", page_icon="🛍️", layout="wide")
 st.title("🛍️ ShopAssist AI")
@@ -17,7 +29,7 @@ st.caption("Asisten GadgetHub Store — After Fine-Tuning (v2)")
 
 @st.cache_resource
 def load_toko():
-    return Toko(muat(DATA_DIR))
+    return Toko(muat(DATA_DIR), muat_transaksi(DATA_DIR))
 
 
 toko = load_toko()
@@ -33,7 +45,7 @@ def tanya_model(model, messages):
 
 with st.sidebar:
     st.header("Pengaturan")
-    model_name = st.text_input("Model Ollama", value=os.getenv("OLLAMA_MODEL_V2", "qwen2.5-SHOPASTv2:1.5b"))
+    model_name = st.text_input("Model Ollama", value=os.getenv("OLLAMA_MODEL", "qwen2.5:1.5b"))
     tampil_konteks = st.checkbox("Tampilkan konteks yang dikirim ke model")
     st.divider()
     st.write(f"Produk: **{ribu(len(toko.p))}**")
@@ -75,6 +87,8 @@ if prompt := st.chat_input("Tanyakan produk, harga, stok, atau ulasan..."):
             minta_total = "berapa" in prompt.lower() or "jumlah" in prompt.lower()
             if not minta_total and not jumlah_tepat(jawaban, k):
                 jawaban = tulis_daftar(k) + "\n\n*Daftar disusun ulang oleh aplikasi karena jumlah dari model tidak sesuai.*"
+            if not banding_tepat(jawaban, k):
+                jawaban = tulis_banding(k) + "\n\n*Perbandingan disusun ulang oleh aplikasi karena kesimpulan dari model tidak sesuai.*"
         except requests.RequestException as exc:
             jawaban = f"Gagal menghubungi model di Ollama.\n\nDetail: `{exc}`"
         st.markdown(jawaban)
