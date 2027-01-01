@@ -5,7 +5,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from konteks import Toko, baca_harga, banding_tepat, muat, muat_transaksi, siapkan, tulis_banding, tulis_daftar
+from konteks import Toko, baca_harga, banding_tepat, gabungan_lengkap, muat, muat_transaksi, siapkan, tulis_banding, tulis_daftar
 
 
 @pytest.fixture(scope="module")
@@ -65,6 +65,48 @@ def test_kesimpulan_banding_salah_terdeteksi(toko):
     benar = tulis_banding(k)
     assert benar.endswith("adalah SSD 128GB RX7 GARANSI RESMI 3THN.") and banding_tepat(benar, k)
     assert not banding_tepat(benar.replace("adalah SSD 128GB RX7 GARANSI RESMI 3THN", "adalah SSD Midasforce 128 Gb - Tanpa Caddy"), k)
+
+
+@pytest.mark.parametrize("tanya, jenis, isi", [
+    ("penjualan tertinggi dan harga produk tersebut", "top", ["448 unit", "harga Rp5.000"]),
+    ("produk termahal di toko dan berapa stoknya", "mahal", ["Rp15.399.000", "stok 96 unit"]),
+    ("produk terlaris di kategori gaming dan harganya", "top", ["terjual 90 unit", "harga Rp45.000"]),
+    ("produk dengan stok terbanyak", "stok_top", ["stok 1.223 unit"]),
+])
+def test_pertanyaan_gabungan(toko, tanya, jenis, isi):
+    k = toko.konteks(tanya)
+    assert k["jenis"] == jenis and all(x in k["teks"] and x in tulis_daftar(k) for x in isi)
+    assert gabungan_lengkap(tulis_daftar(k), k)
+
+
+def test_jawaban_gabungan_kurang_terdeteksi(toko):
+    k = toko.konteks("penjualan tertinggi dan harga produk tersebut")
+    assert not gabungan_lengkap(f"Penjualan tertinggi adalah 448 unit untuk {k['data'].iloc[0]['nama']}.", k)
+
+
+def test_list_kategori(toko):
+    k = toko.konteks("berikan saya list produk dengan kategori books")
+    assert k["jenis"] == "daftar" and len(k["data"]) == 10 and len(k["semua"]) == 71
+    assert set(k["semua"]["kategori"]) == {"Books"} and gabungan_lengkap(tulis_daftar(k), k)
+
+
+@pytest.mark.parametrize("tanya, jenis", [
+    ("daftar mouse", "daftar"), ("tampilkan semua produk", "daftar"), ("sebutkan harga SSD Midasforce", "produk"),
+    ("berapa total produk di kategori books", "kategori"), ("list film horor", "luar_topik"), ("semua produk low stock", "low"),
+])
+def test_kapan_menampilkan_daftar(toko, tanya, jenis):
+    assert toko.konteks(tanya)["jenis"] == jenis
+
+
+def test_batas_stok(toko):
+    k = toko.konteks("produk dengan stok di bawah 10")
+    assert len(k["semua"]) == (toko.p["stok"] < 10).sum() and (k["semua"]["stok"] < 10).all()
+
+
+def test_kategori_terlaris(toko):
+    k = toko.konteks("kategori terlaris apa?")
+    assert k["data"].iloc[0]["nama"] == toko.p.groupby("kategori")["terjual"].sum().idxmax()
+    assert siapkan(toko, "kategori terlaris apa?")[0] == "Kategori dengan total penjualan tertinggi adalah Body Care (terjual 3.849 unit)."
 
 
 def test_salinan_konteks_sama():

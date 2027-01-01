@@ -38,7 +38,7 @@ berstatus aman monitoring perlu dijual ditoko inventori ringkasan info informasi
 sebanyak minimum maksimum pilihan kata bagus tidak baik nilai skor daftar list lima tiga sepuluh
 skala dilihat rekomendasi rekomendasikan rekomendasiin rekomendasinya rekomen sarankan saranin
 dua empat enam tujuh delapan sembilan item macam buah halo hallo hai hi permisi tanya bertanya bantu pagi siang sore malam selamat minta kasihkan butuh pengen ingin
-riwayat histori history terakhir kapan restock budget dana kisaran seharga rupiah idr""".split())
+riwayat histori history terakhir kapan restock budget dana kisaran seharga rupiah idr beserta serta sekaligus""".split())
 
 MAKS_DAFTAR = 10  # batas jumlah produk per jawaban
 ANGKA = {"satu": 1, "dua": 2, "tiga": 3, "empat": 4, "lima": 5, "enam": 6, "tujuh": 7, "delapan": 8,
@@ -171,13 +171,39 @@ def muat_transaksi(folder):
     return t.sort_values(["Tanggal", "Transaction_ID"], ascending=False)
 
 
-def _isi(jenis, r):
-    return {"low": lambda: f"stok {ribu(r.stok)} unit", "top": lambda: f"terjual {ribu(r.terjual)} unit",
+MINTA_DAFTAR = re.compile(r"\b(list|daftar|semua|seluruh|apa (?:saja|aja)|katalog)\b")
+MINTA_TAMPIL = re.compile(r"\b(sebutkan|tampilkan|lihat|berikan|kasih)\b.*\b(produk|barang|item)\b")
+RINGKASAN = re.compile(r"\b(total|jumlah\w*|rata|berapa|brp|ringkasan|sentimen\w*|ulasan\w*|status)\b")
+BATAS_STOK = re.compile(r"\b(?:stok\w*|sisa\w*)\s+(?:yang\s+|akhir\s+|nya\s+)*(di ?bawah|kurang dari|maksimal|di ?atas|lebih dari|minimal)\s+(\d[\d.]*)(?:\s*(?:unit|buah|pcs))?")
+PERINGKAT_KATEGORI = re.compile(r"\bkategori (?:produk |barang )?(?:apa |mana |yang |dengan |paling |ter(?!sebut|sedia|daftar))")
+
+# Pertanyaan gabungan: "penjualan tertinggi dan harganya" butuh data selain yang dipakai untuk mengurutkan.
+ATRIBUT = {
+    "harga": (re.compile(r"\bharga\w*"), lambda r: f"harga {rp(r.harga)}", {"murah", "mahal", "harga", "rekomendasi", "daftar"}),
+    "stok": (re.compile(r"\b(?:stok\w*|sisa\w*)"), lambda r: f"stok {ribu(r.stok)} unit", {"low", "stok_top", "daftar"}),
+    "terjual": (re.compile(r"\b(?:terjual|penjualan\w*)"), lambda r: f"terjual {ribu(r.terjual)} unit", {"top"}),
+    "rating": (re.compile(r"\brating\w*"), lambda r: f"rating {des(r.rating)}", {"rating_top", "rekomendasi"}),
+    "ulasan": (re.compile(r"\b(?:ulasan\w*|review\w*|sentimen\w*)"), lambda r: f"ulasan Positif {r.pos}, Negatif {r.neg}", set()),
+}
+
+
+def atribut_diminta(q, jenis=None):
+    return [a for a, (pola, _, bawaan) in ATRIBUT.items() if pola.search(q) and jenis not in bawaan]
+
+
+def _isi(jenis, r, tambahan=()):
+    return " | ".join([_isi_pokok(jenis, r)] + [ATRIBUT[a][1](r) for a in tambahan])
+
+
+def _isi_pokok(jenis, r):
+    if jenis == "kategori_top":
+        return r.isi
+    return {"daftar": lambda: f"{rp(r.harga)} | stok {ribu(r.stok)} unit", "low": lambda: f"stok {ribu(r.stok)} unit", "stok_top": lambda: f"stok {ribu(r.stok)} unit", "top": lambda: f"terjual {ribu(r.terjual)} unit",
             "rating_top": lambda: f"rating {des(r.rating)}", "murah": lambda: rp(r.harga), "mahal": lambda: rp(r.harga),
             "harga": lambda: rp(r.harga), "rekomendasi": lambda: f"{rp(r.harga)} | rating {des(r.rating)}"}[jenis]()
 
 
-PEMBUKA = {"low": "produk dengan stok terendah", "top": "produk dengan penjualan tertinggi",
+PEMBUKA = {"daftar": "produk", "kategori_top": "kategori teratas", "low": "produk dengan stok terendah", "stok_top": "produk dengan stok terbanyak", "top": "produk dengan penjualan tertinggi",
            "rating_top": "produk dengan rating terbaik", "murah": "produk termurah", "mahal": "produk termahal",
            "harga": "produk sesuai kisaran harga",
            "rekomendasi": "produk yang kami rekomendasikan"}
@@ -186,11 +212,16 @@ PEMBUKA = {"low": "produk dengan stok terendah", "top": "produk dengan penjualan
 def tulis_daftar(k):
     """Bentuk jawaban untuk konteks daftar. Dipakai sebagai target training dan cadangan di aplikasi."""
     d, m = k["data"], re.search(r"CATATAN: diminta \d+, ditampilkan \d+ \((.+)\)\.", k["teks"])
+    if k["jenis"] == "daftar" and len(k["semua"]) == 1:
+        return f"Ada 1 produk{k['cakupan'].lower()}: {d.iloc[0]['nama']} ({_isi('daftar', next(d.itertuples()), k['tambahan']).replace(' | ', ', ')})."
     if len(d) == 1:
         r = next(d.itertuples())
-        return f"{PEMBUKA[k['jenis']].capitalize()} adalah {r.nama} ({_isi(k['jenis'], r).replace(' | ', ', ')})."
-    awal = f"Berikut {len(d)} {PEMBUKA[k['jenis']]}" + (f" ({m.group(1)})" if m else "") + ":"
-    return awal + "\n" + "\n".join(f"{i}. {r.nama} ({_isi(k['jenis'], r).replace(' | ', ', ')})"
+        return f"{k.get('pembuka', PEMBUKA[k['jenis']]).capitalize()} adalah {r.nama} ({_isi(k['jenis'], r, k.get('tambahan', ())).replace(' | ', ', ')})."
+    if k["jenis"] == "daftar":
+        return f"Berikut {len(d)} dari {ribu(len(k['semua']))} produk{k['cakupan'].lower()}:\n" + "\n".join(
+            f"{i}. {r.nama} ({_isi('daftar', r, k['tambahan']).replace(' | ', ', ')})" for i, r in enumerate(d.itertuples(), 1))
+    awal = f"Berikut {len(d)} {k.get('pembuka', PEMBUKA[k['jenis']])}" + (f" ({m.group(1)})" if m else "") + ":"
+    return awal + "\n" + "\n".join(f"{i}. {r.nama} ({_isi(k['jenis'], r, k.get('tambahan', ())).replace(' | ', ', ')})"
                                    for i, r in enumerate(d.itertuples(), 1)) + _sisa_daftar(k)
 
 
@@ -205,6 +236,14 @@ def tulis_banding(k):
                       for i, r in enumerate(k["data"].itertuples(), 1))
     m = re.search(r"Paling murah: (.+) \| ", k["teks"])
     return f"Berikut perbandingannya:\n{baris}\n" + (f"Yang paling murah adalah {m.group(1)}." if m else "Harganya sama.")
+
+
+def gabungan_lengkap(jawaban, k):
+    """False jika ada data yang ditanyakan (misalnya harga) tetapi tidak ditulis model."""
+    if not k.get("tambahan") and k["jenis"] not in ("daftar", "kategori_top"):
+        return True
+    angka = lambda t: re.findall(r"\d+(?:[.,]\d+)*", t)
+    return all(set(angka(_isi(k["jenis"], r, k.get("tambahan", ())))) <= set(angka(jawaban.replace(r.nama, " "))) for r in k["data"].itertuples())
 
 
 def banding_tepat(jawaban, k):
@@ -274,6 +313,14 @@ class Toko:
                 return self.p[self.p["nama"].str.contains(pola)], not set(sisa) - sinonim
         return None, False
 
+    def _barang_merek(self, sisa):
+        """'laptop acer' -> Acer Aspire, yang namanya tidak memuat kata "laptop"."""
+        barang, persis = self._jenis_barang(sisa)
+        if barang is None or persis or AKSESORI & set(sisa):
+            return self.p.head(0)
+        lain = set(sisa) - set().union(*(s for s, _ in JENIS_BARANG.values()))
+        return barang[[lain <= set(kata(n)) for n in barang["nama"]]]
+
     def _lingkup(self, q):
         """(data, cakupan) untuk daftar: seluruh toko, satu kategori, atau produk yang cocok. None jika tidak ada."""
         q = tanpa_jumlah(q)
@@ -286,6 +333,9 @@ class Toko:
         barang, persis = self._jenis_barang(sisa)
         if persis:
             return (barang, " YANG COCOK") if len(barang) else None
+        merek = self._barang_merek(sisa)
+        if len(merek):
+            return merek, " YANG COCOK"
         h = self.cari(q)
         if barang is not None and not AKSESORI & set(sisa):
             h = h[h["SKU"].isin(barang["SKU"])]  # "laptop asus" jangan dijawab dengan charger
@@ -324,6 +374,11 @@ class Toko:
         if m and (self.p["SKU"] == f"SKU{m.group(1)}").any():
             d = self.p[self.p["SKU"] == f"SKU{m.group(1)}"]
             return self._blok_riwayat(d) if RIWAYAT.search(q) else self._blok_produk(d)
+        if PERINGKAT_KATEGORI.search(q) and SUPER.search(q):
+            return self._peringkat_kategori(q)
+        m = BATAS_STOK.search(q)
+        if m:
+            return self._batas_stok(q[:m.start()] + " " + q[m.end():], m.group(1), m.group(2))
         if DAFTAR_KATEGORI.search(q) and not SUPER.search(q):
             return self._blok_daftar_kategori()
         khusus = self._banding(q) or self._riwayat(q, sku_terakhir)
@@ -337,7 +392,10 @@ class Toko:
             return self._r("tidak_ditemukan", "Kategori yang ditanyakan tidak ada di katalog.")
         if kat:
             d = self.p[self.p["kategori"] == kat]
-            daftar = self._daftar(q, d, f" DI KATEGORI {kat}") if (self._minta(q) or REKOM.search(q)) else None
+            daftar = self._daftar(q, d, f" DI KATEGORI {kat}") if (self._minta(q) or REKOM.search(q)) else self._gabungan(q, d, f" DI KATEGORI {kat}")
+            if not daftar and not SUPER.search(q) and not RINGKASAN.search(q) and (
+                    self._minta(q) or MINTA_DAFTAR.search(q) or MINTA_TAMPIL.search(q)):
+                daftar = self._daftar_produk(q, d, f" DI KATEGORI {kat}")
             return daftar or self._blok_kategori(kat)
         if LAYANAN.search(q):
             return self._r("layanan", "Data pesanan, pembayaran, dan pengiriman tidak tersedia di sistem.")
@@ -357,11 +415,17 @@ class Toko:
                 return daftar
             if self._jenis_barang(sisa)[0] is not None and not AKSESORI & set(sisa):  # "laptop asus termurah"
                 return self._r("tidak_ditemukan", "Produk yang ditanyakan tidak ada di katalog.")
+        if not m and not RINGKASAN.search(q) and (self._minta(q) or MINTA_DAFTAR.search(q)
+                                                  or not sisa and MINTA_TAMPIL.search(q)) and not RUJUK.search(q):  # "daftar mouse"
+            lingkup = self._lingkup(q)
+            if lingkup and (sisa or re.search(r"\b(produk|barang|katalog|item)\b", q)) and not self._umum(q, ringkas=False):
+                return self._daftar_produk(q, *lingkup)
         kat = self._kategori_polos(sisa) if sisa else None
         if kat:
             return self._blok_kategori(kat)
         barang, persis = self._jenis_barang(sisa)
-        if persis and len(barang):
+        barang = barang if persis else self._barang_merek(sisa)
+        if barang is not None and len(barang):
             return self._blok_produk(barang)
         if len(h):
             return self._blok_produk(h)
@@ -445,13 +509,61 @@ class Toko:
     def _r(jenis, teks, sku=None, data=None):
         return {"jenis": jenis, "teks": teks, "sku": sku, "data": data}
 
-    def _umum(self, q):
-        daftar = self._daftar(q, self.p, "")
+    def _gabungan(self, q, d, cakupan):
+        """'produk termahal dan stoknya': ringkasan tidak memuat stok produk itu, jadi pakai daftar."""
+        if not SUPER.search(q) or re.search(r"\b(total|rata|jumlah)\b", q):
+            return None
+        k = self._daftar(q, d, cakupan, paksa=True)
+        return k if k and k.get("tambahan") else None
+
+    def _daftar_produk(self, q, d, cakupan, urut="terjual", naik=False):
+        """Daftar biasa. Model menulis maksimal MAKS_DAFTAR produk; aplikasi menampilkan k["semua"] sebagai tabel."""
+        if d.empty:
+            return self._r("tidak_ditemukan", f"Tidak ada PRODUK{cakupan}.")
+        semua = d.sort_values([urut, "nama"], ascending=[naik, True])
+        top, tambahan = semua.head(min(self._minta(q) or MAKS_DAFTAR, MAKS_DAFTAR)), atribut_diminta(q, "daftar")
+        baris = "\n".join(f"{i}. {r.nama} | {_isi('daftar', r, tambahan)}" for i, r in enumerate(top.itertuples(), 1))
+        k = self._r("daftar", f"PRODUK{cakupan}:\nDitampilkan {len(top)} dari {ribu(len(semua))} produk\n{baris}",
+                    sku=top.iloc[0]["SKU"] if len(top) == 1 else None, data=top)
+        return k | {"semua": semua, "tambahan": tambahan, "cakupan": cakupan}
+
+    def _batas_stok(self, q, operator, angka):
+        n = int(angka.replace(".", ""))
+        kat = self._kategori(q)
+        lingkup = (self.p[self.p["kategori"] == kat], f" DI KATEGORI {kat}") if kat else None if kat == "" else self._lingkup(q)
+        if lingkup is None:
+            return self._r("tidak_ditemukan", "Produk yang ditanyakan tidak ada di katalog.")
+        d, cakupan = lingkup
+        s = d["stok"]
+        bawah = operator.replace(" ", "") in ("dibawah", "kurangdari", "maksimal")
+        pilih = {"maksimal": s <= n, "minimal": s >= n}.get(operator, s < n if bawah else s > n)
+        return self._daftar_produk(q, d[pilih], f"{cakupan} DENGAN STOK {operator.upper()} {ribu(n)} UNIT", "stok", bawah)
+
+    def _peringkat_kategori(self, q):
+        g = self.p.groupby("kategori").agg(terjual=("terjual", "sum"), stok=("stok", "sum"), n=("SKU", "size"),
+                                           rating=("rating", "mean"), harga=("harga", "mean")).reset_index()
+        kolom, isi, judul = next((v for pola, *v in (
+            (r"rating|bagus|terbaik", "rating", lambda x: f"rating rata-rata {des(x)}", "RATING RATA-RATA"),
+            (r"mahal|murah|harga", "harga", lambda x: f"harga rata-rata {rp(x)}", "HARGA RATA-RATA"),
+            (r"stok|menipis|habis|low", "stok", lambda x: f"stok {ribu(x)} unit", "TOTAL STOK"),
+            (r"(produk|barang)\w* (?:paling |ter)|jumlah produk", "n", lambda x: f"{ribu(x)} produk", "JUMLAH PRODUK"),
+        ) if re.search(pola, q)), ("terjual", lambda x: f"terjual {ribu(x)} unit", "TOTAL PENJUALAN"))
+        naik = bool(re.search(r"murah|rendah|sedikit|menipis|habis|low", q))
+        m = re.search(rf"\b{_JML}\s+kategori", q)
+        n = min(ANGKA.get(m.group(1)) or int(m.group(1)), MAKS_DAFTAR) if m else 1
+        top = g.sort_values([kolom, "kategori"], ascending=[naik, True]).head(max(n, 1))
+        top = top.assign(nama=top["kategori"], isi=[isi(x) for x in top[kolom]])
+        baris = "\n".join(f"{i}. {r.nama} | {r.isi}" for i, r in enumerate(top.itertuples(), 1))
+        return self._r("kategori_top", f"KATEGORI DENGAN {judul} {'TERENDAH' if naik else 'TERTINGGI'}:\n{baris}", data=top) | {
+            "pembuka": f"kategori dengan {judul.lower()} {'terendah' if naik else 'tertinggi'}"}
+
+    def _umum(self, q, ringkas=True):
+        daftar = self._daftar(q, self.p, "") or self._gabungan(q, self.p, "")
         if daftar:
             return daftar
         if RUJUK.search(q) and not re.search(r"\btoko\b|seluruh|semua", q):
             return None
-        return self._blok_toko() if KATA_TOKO.search(q) else None
+        return self._blok_toko() if ringkas and KATA_TOKO.search(q) else None
 
     def _daftar(self, q, d, cakupan, paksa=False, kisaran=False):
         """Daftar berperingkat. Python yang memilih dan menghitung N produk, model tinggal menuliskannya."""
@@ -461,6 +573,9 @@ class Toko:
             jenis, bawaan, d = "low", 5, d[d["stok"] <= 10]
             judul = f"PRODUK LOW STOCK{cakupan} (stok <= 10 unit):\nJumlah seluruhnya: {ribu(len(d))} produk"
             urut, naik = ["stok", "nama"], [True, True]
+        elif re.search(r"stok\w* (?:akhir )?(?:paling |ter)(?:banyak|tinggi)", q):
+            jenis, bawaan, judul = "stok_top", 1, f"STOK TERBANYAK{cakupan}:"
+            urut, naik = ["stok", "nama"], [False, True]
         elif re.search(r"terlaris|laris|laku|penjualan (paling )?ter|terbanyak|(paling )?banyak (ter|di)jual|terjual (paling )?banyak|penjualan paling", q):
             jenis, bawaan = "top", 10 if "daftar" in q else 1
             judul = f"PENJUALAN TERTINGGI{cakupan} (transaksi SALE sintetis):"
@@ -491,8 +606,9 @@ class Toko:
         if minta and len(top) < minta:
             alasan = f"maksimal {MAKS_DAFTAR} per jawaban" if len(top) == MAKS_DAFTAR else "hanya itu yang tersedia"
             catatan = f"\nCATATAN: diminta {minta}, ditampilkan {len(top)} ({alasan})."
-        baris = "\n".join(f"{i}. {r.nama} | {_isi(jenis, r)}" for i, r in enumerate(top.itertuples(), 1))
-        return self._r(jenis, f"{judul}{catatan}\n{baris}", sku=top.iloc[0]["SKU"] if len(top) == 1 else None, data=top)
+        tambahan = atribut_diminta(q, jenis)
+        baris = "\n".join(f"{i}. {r.nama} | {_isi(jenis, r, tambahan)}" for i, r in enumerate(top.itertuples(), 1))
+        return self._r(jenis, f"{judul}{catatan}\n{baris}", sku=top.iloc[0]["SKU"] if len(top) == 1 else None, data=top) | {"tambahan": tambahan}
 
     def _ringkas(self, d):
         maks, mini = d.loc[d["harga"].idxmax()], d.loc[d["harga"].idxmin()]
@@ -544,10 +660,12 @@ def isi_user(teks_konteks, tanya):
 def siapkan(toko, tanya, sku_terakhir=None):
     """Dipakai aplikasi. Return (jawaban_langsung | None, messages, sku_terakhir_baru, konteks).
 
-    Pertanyaan luar topik dijawab di sini tanpa memanggil model. Riwayat chat tidak
+    Pertanyaan luar topik, daftar produk biasa, dan peringkat kategori dijawab di sini tanpa memanggil model. Riwayat chat tidak
     dikirim: 'produk tersebut' sudah diterjemahkan menjadi data produk di KONTEKS.
     """
     k = toko.konteks(tanya, sku_terakhir)
     pesan = [{"role": "system", "content": SYSTEM_PROMPT},
              {"role": "user", "content": isi_user(k["teks"], tanya)}]
-    return (TOLAK if k["jenis"] == "luar_topik" else None), pesan, (k["sku"] or sku_terakhir), k
+    # "daftar" dan "kategori_top" tidak ada di data training v2, jadi ditulis langsung dari data toko.
+    langsung = TOLAK if k["jenis"] == "luar_topik" else tulis_daftar(k) if k["jenis"] in ("daftar", "kategori_top") else None
+    return langsung, pesan, (k["sku"] or sku_terakhir), k
