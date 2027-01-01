@@ -40,6 +40,11 @@ Panduan memasukkan model hasil *fine-tuning* ke Ollama agar bisa dipakai oleh Sh
 
 5. **Jalankan aplikasi.**
 
+   Terminal/powershell terpisah
+   ```powershell
+  ollama run qwen2.5-saft:1.5b
+   ```
+
    ```powershell
    cd ShopAssist_AI_PreTuning
    pip install -r requirements.txt
