@@ -32,3 +32,12 @@ Thumbs.db
 # Temporary files
 *.tmp
 *.bak
+
+# Hasil ekspor model (file besar)
+ShopAssist_AI_Tuning/qwen25_1.5b_shopassist_gguf/
+ShopAssist_AI_Tuning/qwen25_1.5b_lora/
+ShopAssist_AI_Tuning/outputs/
+ShopAssist_AI_Tuning/unsloth_compiled_cache/
+ShopAssist_AI_Tuning/hasil_v2/*/
+*.gguf
+*.safetensors
